@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Our commits</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#ffffff, #15181c);
+    --text: light-dark(#1b1f24, #e4e7eb);
+    --muted: light-dark(#5b6570, #98a2ad);
+    --line: light-dark(#e2e6ea, #2b3138);
+    --link: light-dark(#0b5cad, #7db7f5);
+    --error: light-dark(#a3260f, #ff9d8a);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0 auto; max-width: 760px; padding: 32px 20px 64px;
+    background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, sans-serif;
+  }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  h2 { font-size: 14px; margin: 32px 0 4px; color: var(--muted); font-weight: 600; }
+  a { color: inherit; text-decoration: none; }
+  a:hover { color: var(--link); text-decoration: underline; }
+  button, select {
+    font: inherit; font-size: 14px; color: inherit; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; max-width: 100%;
+  }
+  button { cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  #feed li { display: flex; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+  #feed img, .noavatar { width: 32px; height: 32px; border-radius: 50%; flex: none; background: var(--line); }
+  .body { min-width: 0; overflow-wrap: anywhere; }
+  .message { display: inline-block; margin-top: 4px; }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  /* --hue is set per repo, so each one keeps its own colour everywhere. */
+  .tag, #repos button {
+    background: light-dark(oklch(.94 .045 var(--hue)), oklch(.31 .06 var(--hue)));
+    color: light-dark(oklch(.38 .11 var(--hue)), oklch(.9 .07 var(--hue)));
+  }
+  .tag { font-weight: 650; padding: 2px 8px; border-radius: 6px; }
+  #repos { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  #repos button { border-color: transparent; font-weight: 500; }
+  #repos button.all { background: var(--bg); color: var(--text); border-color: var(--line); }
+  #repos button[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .meta { font-size: 14px; color: var(--muted); }
+  #updated { color: var(--muted); font-size: 14px; margin: 12px 0 0; }
+  #updated:empty { display: none; }
+  #errors { color: var(--error); font-size: 14px; }
+  #errors li { margin-top: 12px; }
+  #status { color: var(--muted); margin: 24px 0 0; }
+  #status:empty { display: none; }
+</style>
+</head>
+<body>
+<h1>Our commits</h1>
+
+<div id="controls" hidden>
+<div id="repos" role="group" aria-label="Filter by repo"></div>
+<div class="bar">
+  <select id="person" aria-label="Filter by person"></select>
+  <button id="refresh" type="button">Refresh</button>
+</div>
+</div>
+
+<p id="updated"></p>
+<ul id="errors" role="alert"></ul>
+<p id="status" role="status"></p>
+<main id="feed"></main>
+
+<script>
+const SHOWN = 100;
+const $ = id => document.getElementById(id);
+let repos = [];
+let commits = [];
+let repoFilter = ""; // empty means all repos
+let latestLoad = 0;
+
+// Builds elements with textContent, so commit messages are never treated as HTML.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+// The key is the part of the link after "#". Browsers never send that part to the server.
+async function fetchData() {
+  const link = location.hash.slice(1);
+  if (!link) throw new Error("This page is locked. Open it with the full link you were sent.");
+
+  let res;
+  try {
+    res = await fetch("commits.bin", { cache: "no-cache" });
+  } catch {
+    throw new Error("Couldn't load the commits. Check your connection and reload the page.");
+  }
+  if (res.status === 404) throw new Error("No commits have been published yet. Try again in a few minutes.");
+  if (!res.ok) throw new Error(`Couldn't load the commits (error ${res.status}). Try again in a few minutes.`);
+  const file = await res.arrayBuffer();
+
+  try {
+    const bytes = Uint8Array.from(atob(link.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+    const key = await crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["decrypt"]);
+    const text = await crypto.subtle.decrypt({ name: "AES-GCM", iv: file.slice(0, 12) }, key, file.slice(12));
+    return JSON.parse(new TextDecoder().decode(text));
+  } catch {
+    throw new Error("This link doesn't unlock the page. It may be incomplete, or replaced by a newer one.");
+  }
+}
+
+const shortName = repo => repo.split("/")[1];
+
+function colour(node, repo) {
+  node.style.setProperty("--hue", Math.round(repos.indexOf(repo) * 360 / repos.length));
+  return node;
+}
+
+// Most recently updated repo first. Commits are already sorted newest first.
+function showRepoButtons() {
+  const order = [...new Set([...commits.map(c => c.repo), ...repos])];
+  $("repos").replaceChildren(...["", ...order].map(repo => {
+    const button = el("button", {
+      type: "button", textContent: repo ? shortName(repo) : "All repos", className: repo ? "" : "all",
+      ariaPressed: String(repo === repoFilter) });
+    button.onclick = () => {
+      repoFilter = repo;
+      for (const b of $("repos").children) b.ariaPressed = String(b === button);
+      update();
+    };
+    return repo ? colour(button, repo) : button;
+  }));
+}
+
+function fillSelect(select, allLabel, values) {
+  const current = select.value;
+  select.replaceChildren(new Option(allLabel, ""), ...values.map(v => new Option(v, v)));
+  select.value = values.includes(current) ? current : "";
+}
+
+function render() {
+  const person = $("person").value;
+  const visible = commits
+    .filter(c => (!repoFilter || c.repo === repoFilter) && (!person || c.person === person))
+    .slice(0, SHOWN);
+
+  $("feed").replaceChildren();
+  let day, list;
+  for (const c of visible) {
+    const label = c.date.toLocaleDateString("en", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    if (label !== day) {
+      day = label;
+      list = el("ul");
+      $("feed").append(el("h2", { textContent: label }), list);
+    }
+    const time = c.date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    list.append(el("li", {},
+      c.avatar ? el("img", { src: c.avatar, alt: "", loading: "lazy" }) : el("span", { className: "noavatar" }),
+      el("div", { className: "body" },
+        el("div", { className: "top" },
+          colour(el("span", { className: "tag", textContent: shortName(c.repo) }), c.repo),
+          el("span", { className: "meta", textContent: `${c.person}, ${time}` })),
+        el("a", { className: "message", href: c.url, target: "_blank", rel: "noopener", textContent: c.message }))));
+  }
+  return visible.length;
+}
+
+function update() {
+  const count = render();
+  $("status").textContent = count ? "" : "No commits to show.";
+}
+
+function showError(message) {
+  $("errors").replaceChildren(...(message ? [el("li", { textContent: message })] : []));
+}
+
+async function load() {
+  const run = ++latestLoad;
+  $("refresh").disabled = true;
+  showError("");
+  $("status").textContent = "Loading commits…";
+
+  let data, error;
+  try { data = await fetchData(); } catch (e) { error = e; }
+  if (run !== latestLoad) return; // a newer load has started
+
+  $("refresh").disabled = false;
+  $("status").textContent = "";
+  if (error) return showError(error.message); // commits already on screen stay there
+
+  repos = data.repos;
+  commits = data.commits.map(c => ({ ...c, date: new Date(c.date) }));
+  $("controls").hidden = false;
+  $("updated").textContent = "Updated " + new Date(data.updated).toLocaleString("en",
+    { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  if (data.failed.length) showError("Couldn't read: " + data.failed.map(shortName).join(", "));
+  showRepoButtons();
+  fillSelect($("person"), "Everyone", [...new Set(commits.map(c => c.person))].sort());
+  update();
+}
+
+$("person").onchange = update;
+$("refresh").onclick = load;
+window.onhashchange = load;
+load();
+</script>
+</body>
+</html>

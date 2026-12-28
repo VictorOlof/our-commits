@@ -1,0 +1,3 @@
+# Never publish these: the key unlocks the site, and the list names private repos.
+secrets/
+dist/
