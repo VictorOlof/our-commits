@@ -77,11 +77,13 @@
 
 <script>
 const SHOWN = 100;
+const FRESH_FOR = 2 * 60 * 1000; // opening the page collects commits if the last update is older
+const WAIT_LIMIT = 2 * 60 * 1000;
 const $ = id => document.getElementById(id);
 let repos = [];
 let commits = [];
 let repoFilter = ""; // empty means all repos
-let latestLoad = 0;
+let data; // the latest unlocked file
 
 // Builds elements with textContent, so commit messages are never treated as HTML.
 function el(tag, props = {}, ...children) {
@@ -97,7 +99,7 @@ async function fetchData() {
 
   let res;
   try {
-    res = await fetch("commits.bin", { cache: "no-cache" });
+    res = await fetch("commits.bin?t=" + Date.now(), { cache: "no-store" });
   } catch {
     throw new Error("Couldn't load the commits. Check your connection and reload the page.");
   }
@@ -180,35 +182,76 @@ function showError(message) {
   $("errors").replaceChildren(...(message ? [el("li", { textContent: message })] : []));
 }
 
-async function load() {
-  const run = ++latestLoad;
-  $("refresh").disabled = true;
-  showError("");
-  $("status").textContent = "Loading commits…";
+function showUpdated(note = "") {
+  $("updated").textContent = "Updated " + new Date(data.updated).toLocaleString("en",
+    { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) + "." + note;
+}
 
-  let data, error;
-  try { data = await fetchData(); } catch (e) { error = e; }
-  if (run !== latestLoad) return; // a newer load has started
-
-  $("refresh").disabled = false;
-  $("status").textContent = "";
-  if (error) return showError(error.message); // commits already on screen stay there
-
+function show(newData) {
+  data = newData;
   repos = data.repos;
   commits = data.commits.map(c => ({ ...c, date: new Date(c.date) }));
   $("controls").hidden = false;
-  $("updated").textContent = "Updated " + new Date(data.updated).toLocaleString("en",
-    { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
-  if (data.failed.length) showError("Couldn't read: " + data.failed.map(shortName).join(", "));
+  $("status").textContent = "";
+  showUpdated();
+  showError(data.failed.length ? "Couldn't read: " + data.failed.map(shortName).join(", ") : "");
   showRepoButtons();
   fillSelect($("person"), "Everyone", [...new Set(commits.map(c => c.person))].sort());
   update();
 }
 
+// Asks GitHub to collect the commits again, then waits for the new file to be published.
+async function collectCommits() {
+  const { repo, token } = data.refresh;
+  let res;
+  try {
+    res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/publish.yml/dispatches`, {
+      method: "POST",
+      headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ ref: "main" }),
+    });
+  } catch {
+    throw new Error("Couldn't reach GitHub. Check your connection and press Refresh.");
+  }
+  if (!res.ok) throw new Error(`Couldn't collect new commits (error ${res.status}). The refresh token may have expired.`);
+
+  const previous = data.updated, deadline = Date.now() + WAIT_LIMIT;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    const latest = await fetchData().catch(() => null); // a brief failure just means trying again
+    if (latest && latest.updated > previous) return latest;
+  }
+  throw new Error("The update is taking longer than usual. Press Refresh again in a minute.");
+}
+
+async function refresh() {
+  $("refresh").disabled = true;
+  showError("");
+  try {
+    if (data.refresh) showUpdated(" Checking for new commits, about half a minute…");
+    show(data.refresh ? await collectCommits() : await fetchData());
+  } catch (error) {
+    showUpdated();
+    showError(error.message);
+  }
+  $("refresh").disabled = false;
+}
+
+async function start() {
+  $("status").textContent = "Loading commits…";
+  try {
+    show(await fetchData());
+  } catch (error) {
+    $("status").textContent = "";
+    return showError(error.message);
+  }
+  if (data.refresh && Date.now() - new Date(data.updated) > FRESH_FOR) refresh();
+}
+
 $("person").onchange = update;
-$("refresh").onclick = load;
-window.onhashchange = load;
-load();
+$("refresh").onclick = refresh;
+window.onhashchange = () => location.reload(); // a different link was pasted
+start();
 </script>
 </body>
 </html>

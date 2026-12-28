@@ -2,7 +2,7 @@
 // Logs are public, so nothing here may print repo names, commit data or secrets.
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 
-const { COMMITS_TOKEN, SITE_KEY, REPOS } = process.env;
+const { COMMITS_TOKEN, SITE_KEY, REPOS, REFRESH_TOKEN, GITHUB_REPOSITORY } = process.env;
 
 await mkdir("dist", { recursive: true });
 await copyFile("index.html", "dist/index.html");
@@ -52,6 +52,8 @@ const data = {
   updated: new Date().toISOString(),
   repos,
   failed,
+  // Lets the unlocked page start this workflow. The token must only have access to this repo's Actions.
+  refresh: REFRESH_TOKEN ? { repo: GITHUB_REPOSITORY, token: REFRESH_TOKEN.trim() } : null,
   commits: results.flatMap(r => r.value ?? []).sort((a, b) => b.date.localeCompare(a.date)),
 };
 

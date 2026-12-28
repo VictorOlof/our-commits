@@ -1,8 +1,7 @@
 name: Publish
 
 on:
-  schedule:
-    - cron: "4,19,34,49 * * * *"
+  # The page starts this itself when it is opened or refreshed.
   workflow_dispatch:
   push:
     branches: [main]
@@ -31,6 +30,7 @@ jobs:
           COMMITS_TOKEN: ${{ secrets.COMMITS_TOKEN }}
           SITE_KEY: ${{ secrets.SITE_KEY }}
           REPOS: ${{ secrets.REPOS }}
+          REFRESH_TOKEN: ${{ secrets.REFRESH_TOKEN }}
       - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
